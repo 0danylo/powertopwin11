@@ -1152,7 +1152,7 @@ def view_overview(m, tun, sort):
     if 'p:rest' in m.rows:
         items, _ = estimate_rest(m, tun)
         top = sorted((i for i in items if i[0] != 'Unaccounted' and i[1] >= 0.02), key=lambda i: -i[1])[:4]
-        rest_detail = ', '.join(f'{n.split(" (")[0].lower()} {approx(w)}' for n, w, _ in top) + ' (estimates: Breakdown tab)'
+        rest_detail = ', '.join(n.split(' (')[0].lower() for n, w, _ in top) + ' (estimates: Breakdown tab)'
     rows = sorted(m.rows.values(), key=lambda r: (keys[sort](r), r.cpu), reverse=True)
     for r in rows:
         pw = f'{watts(r.power):>11}'
@@ -1178,21 +1178,26 @@ def view_breakdown(m, tun):
     def share(w):
         return f'{100 * w / total:5.0f}%  {bar(w / total, 20)}' if not bad(total) and total > 0 and not bad(w) else ''
 
+    def row(w, label, sub=False, style=''):
+        # One fixed-width label column, so every share and bar starts in the same place.
+        label = ('  ' + label) if sub else label
+        return L(f'  {watts(w):>10}  ', (f'{label:<46}', style), f' {share(w)}')
+
     if not bad(total):
-        v.body.append(L(f'  {watts(total):>10}  ', ('Battery discharge (measured)', 'b'), ' ' * 22, share(total)))
+        v.body.append(row(total, 'Battery discharge (measured)', style='b'))
     else:
         v.body.append(L('  On AC power or no discharge reading yet: the battery split below only works on battery power.'))
     if not bad(m.pkg):
         unc = m.pkg - z(m.cores) - z(m.gfx)
-        v.body.append(L(f'  {watts(m.pkg):>10}  CPU package (measured)                        {share(m.pkg)}'))
-        v.body.append(L(f'  {watts(m.cores):>12}    cores: running apps (per app: Overview)   {share(m.cores)}'))
-        v.body.append(L(f'  {watts(m.gfx):>12}    integrated GPU                           {share(m.gfx)}'))
-        v.body.append(L(f'  {watts(unc):>12}    uncore: fabric, memory controller, I/O    {share(unc)}'))
+        v.body.append(row(m.pkg, 'CPU package (measured)'))
+        v.body.append(row(m.cores, 'cores: running apps (per app: Overview)', sub=True))
+        v.body.append(row(m.gfx, 'integrated GPU', sub=True))
+        v.body.append(row(unc, 'uncore: fabric, memory controller, I/O', sub=True))
     if not bad(m.dram):
-        v.body.append(L(f'  {watts(m.dram):>10}  Memory / DRAM (measured)                     {share(m.dram)}'))
+        v.body.append(row(m.dram, 'Memory / DRAM (measured)'))
     items, rest = estimate_rest(m, tun)
     if not bad(rest):
-        v.body.append(L(f'  {watts(rest):>10}  Rest of system (battery - package - DRAM)    {share(rest)}'))
+        v.body.append(row(rest, 'Rest of system (battery - package - DRAM)'))
     v.body.append(L())
     v.body.append(L(('Rest of system, estimated split', 'b'), '  (no sensors here; typical values scaled by what this machine reports)'))
     for name, w, basis in items:
