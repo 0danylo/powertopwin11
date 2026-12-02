@@ -1153,7 +1153,6 @@ def view_overview(m, tun, sort):
         items, _ = estimate_rest(m, tun)
         top = sorted((i for i in items if i[0] != 'Unaccounted' and i[1] >= 0.02), key=lambda i: -i[1])[:4]
         rest_detail = ', '.join(f'{n.split(" (")[0].lower()} {approx(w)}' for n, w, _ in top) + ' (estimates: Breakdown tab)'
-    indent = ' ' * 60
     rows = sorted(m.rows.values(), key=lambda r: (keys[sort](r), r.cpu), reverse=True)
     for r in rows:
         pw = f'{watts(r.power):>11}'
@@ -1161,8 +1160,8 @@ def view_overview(m, tun, sort):
         if r.platform:
             v.body.append(L(pw, f' {"":>9} {"":>9} {"":>6} {"":>9}  ', (f'{r.cat:<9}', 'cyan'), f' {r.desc}'))
             detail = rest_detail if r.key == 'p:rest' else r.detail
-            if detail:
-                v.body.append(L(indent, (detail, 'dim')))
+            if detail:  # second line uses the full width, not just the Description column
+                v.body.append(L('  ', (detail, 'dim')))
         else:
             gpu = f'{r.gpu:.1f}' if r.gpu >= 0.05 else ''
             io = nbytes(r.io) if r.io >= 1 else ''
