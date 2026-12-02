@@ -1181,7 +1181,7 @@ def view_breakdown(m, tun):
     if not bad(total):
         v.body.append(L(f'  {watts(total):>10}  ', ('Battery discharge (measured)', 'b'), ' ' * 22, share(total)))
     else:
-        v.body.append(L('  On AC power or no discharge reading yet: the battery split below needs battery power.'))
+        v.body.append(L('  On AC power or no discharge reading yet: the battery split below only works on battery power.'))
     if not bad(m.pkg):
         unc = m.pkg - z(m.cores) - z(m.gfx)
         v.body.append(L(f'  {watts(m.pkg):>10}  CPU package (measured)                        {share(m.pkg)}'))
@@ -1208,7 +1208,7 @@ def view_breakdown(m, tun):
     v.body.append(L(('  Screen model: ', 'dim'),
                     ((f'learned, {slope * 1000:.0f} mW per brightness point' if learned else
                       f'default, {slope * 1000:.0f} mW per brightness point; learning from brightness levels '
-                      f'{levels or "none yet"} (needs two levels 20+ apart, on battery, while idle)'), 'dim')))
+                      f'{levels or "none yet"} (requires two levels 20+ apart, on battery, while idle)'), 'dim')))
     v.body.append(L())
     v.body.append(L(('SoC uncore: what keeps it busy', 'b'), '  (no sensor splits uncore power; these are the drivers)'))
     for text, (g, style), why in uncore_drivers(m):
@@ -1247,7 +1247,7 @@ def view_idle(m):
         if p_cores:
             parked = sum(1 for r in p_cores if r.get('parked', 0) > 0)
             note = ('good: light work stays on the efficient E-cores' if parked == len(p_cores)
-                    else 'some P-cores are active: something needs speed, or the system is on AC')
+                    else 'some P-cores are active: an app is asking for speed, or the system is on AC')
             v.head.append(L(f'P-cores parked: {parked} of {len(p_cores)} ({note}).'))
         v.head.append(L(('C-states are CPU sleep levels: deeper = less power but slower to wake. Every wakeup pulls a core '
                          'out of sleep, and frequent wakeups keep it from reaching the deep states.', 'dim')))
