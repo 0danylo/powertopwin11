@@ -88,3 +88,7 @@ also marked "Changed" and left alone.
 `native/powertop.cs` is an earlier single-file C# version (P/Invoke, cycle-accurate per-process CPU,
 timer resolution). It compiles with the in-box .NET Framework compiler (`native/build.cmd`), but Smart
 App Control blocks unsigned executables, so it has never been run. Treat it as untested.
+
+## License
+
+MIT. See `LICENSE`.
