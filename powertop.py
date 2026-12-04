@@ -407,6 +407,7 @@ class Model:
         self.state = {}
         self.devices = {}
         self.services = {}
+        self.wmi_owed = {}          # pid -> CPU time (100 ns) a WMI process spent on the slow collector
         self.display = display or DisplayModel()
         self.topo = CpuTopology()
         self.brightness_since = time.time()
@@ -586,8 +587,12 @@ class Model:
         if not bad(rest) and bright is not None and quiet and time.time() - self.brightness_since > 30:
             self.display.observe(bright, rest)
 
-        # processes
-        deltas, total_cpu = [], 0.0
+        # processes. CPU that WMI spent answering the slow collector (it reports how much, per WMI
+        # process) moves from that process's row to the collector's own row.
+        deltas, moved = [], 0
+        owed = self.wmi_owed
+        for pid in [p for p in owed if p not in procs]:
+            del owed[pid]
         for pid, (name, start, cpu, io) in procs.items():
             prev = self.prev_procs.get(pid)
             if prev and prev[1] == start:
@@ -596,11 +601,19 @@ class Model:
                 pcpu = pio = 0
             else:
                 continue
-            cpu_ms = max(0, cpu - pcpu) / 1e4 / dt
+            used = max(0, cpu - pcpu)
+            if owed.get(pid):
+                take = min(owed[pid], used)
+                owed[pid] -= take
+                used -= take
+                moved += take
             ev = self.ev_rate.get(f'{pid}:{start}', 0.0)
             iob = max(0, io - pio) / dt
-            total_cpu += cpu_ms
-            deltas.append((pid, name, start, cpu_ms, ev, iob))
+            deltas.append((pid, name, start, used / 1e4 / dt, ev, iob))
+        slow_pid = to_int(self.state.get('pid_slow'))
+        if moved and any(d[0] == slow_pid for d in deltas):
+            deltas = [(p, n, s, c + moved / 1e4 / dt if p == slow_pid else c, e, i) for p, n, s, c, e, i in deltas]
+        total_cpu = sum(d[3] for d in deltas)
 
         a = self.all or {}
         intr_ms = 0.0 if bad(a.get('intrpct')) else a['intrpct'] / 100 * 1000 * len(self.cpus)
@@ -617,7 +630,8 @@ class Model:
             svc = self.services.get(pid)
             mine = str(pid) in mine_pids
             cat = 'Kernel' if pid == 4 or base in KERNEL_NAMES else 'Service' if svc and not mine else 'Process'
-            desc = f'{base} [{COLLECTOR_TAG}]' if mine else f'{base} [{svc}]' if svc else base
+            tag = COLLECTOR_TAG + (', incl. its WMI queries' if pid == slow_pid else '')
+            desc = f'{base} [{tag}]' if mine else f'{base} [{svc}]' if svc else base
             power = NAN
             if rapl:
                 gw = g / gpu_total * gfx if gpu_total > 0 and not bad(gfx) else 0.0
@@ -675,7 +689,7 @@ class Model:
 
     # ---- slow block: device power states, services, display, battery details
     def on_slow(self, lines):
-        names, states, svc, S = {}, {}, None, {}
+        names, states, svc, S, wmi = {}, {}, None, {}, {}
         for line in lines:
             f = line.split('\t')
             k = f[0]
@@ -687,9 +701,13 @@ class Model:
                 svc = {}
             elif k == 'V' and svc is not None and len(f) >= 3:
                 svc[to_int(f[1])] = f[2]
+            elif k == 'W' and len(f) >= 3:
+                wmi[to_int(f[1])] = to_int(f[2])
             elif k == 'S' and len(f) >= 2:
                 S[f[1]] = f[2] if len(f) > 2 else ''
         with self.lock:
+            for pid, v in wmi.items():
+                self.wmi_owed[pid] = self.wmi_owed.get(pid, 0) + v
             if 'brightness' in S and S['brightness'] != self.state.get('brightness'):
                 self.brightness_since = time.time()
             self.state.update(S)
@@ -1372,7 +1390,7 @@ def view_devices(m):
     flagged = [d for d in devs if device_note(d)[1] in ('yel', 'red')]
     nsamp = max((d.samples for d in devs), default=0)
     v.head.append(L(('Device power states', 'b'),
-                    f'  D0 = on, D3 = off. Active = share of {nsamp} samples (every ~15 s) spent in D0. ',
+                    f'  D0 = on, D3 = off. Active = share of {nsamp} samples (every ~60 s) spent in D0. ',
                     (f'{len(flagged)} flagged' if flagged else 'nothing flagged', 'yel' if flagged else 'grn')))
     v.head.append(L((f'{"Active":>8} {"State":<5} {"Changes":>7}  {"Class":<18} {"Device":<58} Note', 'b')))
     for d in devs:

@@ -48,8 +48,9 @@ WinRT classes, and calls `powercfg.exe` for power settings.
 
 - `collector_fast.ps1` (every 3 s): performance counters (Processor Information, Energy Meter, Power
   Meter, Thermal Zone, GPU Engine, Process, Thread), WinRT battery report, power mode.
-- `collector_slow.ps1` (every 15 s): device power states, service names per process, display info,
-  battery voltage and cycle count, brightness.
+- `collector_slow.ps1` (every 15 s): battery voltage and brightness. Every 60 s: device power
+  states, service names per process, display info, battery cycle count. These go through WMI, and
+  the CPU that WMI spends answering them is counted in powertop's own row, not under WmiPrvSE.
 
 Measured: battery discharge (WinRT), CPU package, cores, integrated GPU and DRAM power (Intel RAPL
 through the Windows "Energy Meter" counters; Energy is in picowatt-hours, Time in milliseconds).
