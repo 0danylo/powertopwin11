@@ -29,7 +29,7 @@ sudo ln -s ~/powertop-win/powertop.py /usr/local/bin/powertop
 
 | Tab | What it shows |
 | --- | --- |
-| Overview | Battery drain and time left, then every process and platform component with an estimated power cost, CPU time, wakeups, GPU and I/O. Rows add up to the battery discharge rate. |
+| Overview | Battery drain and time left, then every process and platform component with an estimated power cost, CPU time, wakeups, GPU and I/O. Rows add up to the battery discharge rate. Composite rows list their parts underneath: vmmemWSL split by the CPU time of each process inside WSL, Rest of system by the modeled estimates, and SoC uncore by what drives it (no sensor splits it, so no watts). |
 | Breakdown | Measured split (CPU cores, GPU, uncore, memory, rest of system), an estimated split of the rest (screen, Wi-Fi, SSD, audio, losses), what keeps the SoC uncore busy, and the biggest savings available right now with minutes gained. |
 | Idle stats | Per-CPU sleep states and wakeups, with a verdict (deep-sleep share, wakeup rate, processes with the most events, parked P-cores). |
 | Frequency stats | Per-CPU speed against its base speed, boost detection, throttling, with a verdict. |

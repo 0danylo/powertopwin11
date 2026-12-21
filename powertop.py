@@ -353,6 +353,107 @@ class CpuTopology:
 
 # ------------------------------------------------------------------ model
 
+class WslProcs:
+    """CPU use of the processes inside WSL, read from /proc. powertop runs in WSL, so it can see what
+    vmmemWSL (the Windows process that runs the WSL VM) is busy with, and split its power the same
+    way Windows process power is split: by CPU time."""
+
+    INTERPRETERS = {'node', 'python', 'python3', 'java', 'ruby', 'perl', 'deno', 'bun'}
+    KERNEL = 'Linux kernel and short-lived processes'
+
+    def __init__(self):
+        self.prev = {}          # pid -> (start time, CPU ticks)
+        self.prev_busy = None   # busy ticks of the whole VM, from /proc/stat
+        self.labels = {}        # (pid, start time) -> group label
+        self.groups = {}        # label -> [CPU ms/s smoothed, process count]
+        self.hz = os.sysconf('SC_CLK_TCK')
+        self.me = os.getpid()
+        self.last = None
+
+    def label(self, pid, comm):
+        if pid == self.me:
+            return 'powertop (this program)'
+        try:
+            with open(f'/proc/{pid}/cmdline', 'rb') as f:
+                argv = [a.decode(errors='replace') for a in f.read().split(b'\0') if a]
+        except OSError:
+            argv = []
+        if not argv:                                # kernel threads have no command line
+            return self.KERNEL
+        exe = os.path.basename(argv[0])
+        if exe == 'init' or comm.startswith('Relay('):
+            return 'WSL init and Windows-program relays'
+        if exe.rstrip('0123456789.') in self.INTERPRETERS:
+            args, i = argv[1:], 0
+            while i < len(args):
+                a = args[i]
+                if a == '-jar' and i + 1 < len(args):
+                    return f'{exe} {os.path.basename(args[i + 1])}'
+                if a == '-m' and i + 1 < len(args):
+                    return f'{exe} -m {args[i + 1]}'
+                if a in ('-cp', '-classpath', '--class-path'):
+                    i += 2
+                    continue
+                if not a.startswith('-'):
+                    return f'{exe} {os.path.basename(a)}'
+                i += 1
+            return exe
+        return comm or exe
+
+    def sample(self, alpha):
+        now = time.monotonic()
+        dt = now - self.last if self.last else 0.0
+        cur, cpu, counts = {}, {}, {}
+        try:
+            pids = [int(d) for d in os.listdir('/proc') if d.isdigit()]
+        except OSError:
+            return
+        for pid in pids:
+            try:
+                with open(f'/proc/{pid}/stat') as f:
+                    s = f.read()
+            except OSError:
+                continue
+            r = s.rfind(')')
+            comm, fields = s[s.find('(') + 1:r], s[r + 2:].split()
+            try:
+                ticks, start = int(fields[11]) + int(fields[12]), int(fields[19])
+            except (IndexError, ValueError):
+                continue
+            cur[pid] = (start, ticks)
+            key = (pid, start)
+            lab = self.labels.get(key)
+            if lab is None:
+                lab = self.labels[key] = self.label(pid, comm)
+            counts[lab] = counts.get(lab, 0) + 1
+            p = self.prev.get(pid)
+            used = ticks - p[1] if p and p[0] == start else ticks if self.last else 0
+            cpu[lab] = cpu.get(lab, 0) + max(0, used)
+        busy = None
+        try:
+            with open('/proc/stat') as f:
+                v = [int(x) for x in f.readline().split()[1:]]
+            busy = v[0] + v[1] + v[2] + v[5] + v[6]     # user, nice, system, irq, softirq
+        except (OSError, ValueError, IndexError):
+            pass
+        if busy is not None and self.prev_busy is not None:
+            # CPU not seen in any process still alive: kernel work and processes that already exited
+            cpu[self.KERNEL] = cpu.get(self.KERNEL, 0) + max(0, (busy - self.prev_busy) - sum(cpu.values()))
+        self.labels = {k: v for k, v in self.labels.items() if k[0] in cur and cur[k[0]][0] == k[1]}
+        self.prev, self.prev_busy, self.last = cur, busy, now
+        if dt <= 0:
+            return
+        for lab in set(cpu) | set(self.groups):
+            ms = cpu.get(lab, 0) * 1000.0 / self.hz / dt
+            g = self.groups.get(lab)
+            if g is None:
+                self.groups[lab] = [ms, counts.get(lab, 0)]
+            else:
+                g[0], g[1] = ema(g[0], ms, alpha), counts.get(lab, 0)
+                if g[0] < 0.05 and not g[1]:
+                    del self.groups[lab]
+
+
 class Row:
     __slots__ = ('key', 'cat', 'desc', 'power', 'cpu', 'events', 'gpu', 'io', 'platform', 'detail')
 
@@ -410,6 +511,7 @@ class Model:
         self.wmi_owed = {}          # pid -> CPU time (100 ns) a WMI process spent on the slow collector
         self.display = display or DisplayModel()
         self.topo = CpuTopology()
+        self.wsl = WslProcs()
         self.brightness_since = time.time()
 
     # ---- fast block: counters, processes, battery
@@ -448,6 +550,7 @@ class Model:
         dt = 0.0 if first else max(1e-3, (t - self.prev_t) / 1e7)
         alpha = 1 - math.exp(-dt / 4.0) if dt else 1.0
         self.measured += dt
+        self.wsl.sample(alpha)
 
         # CPUs
         pi = {key: C.get(('PI', name), {}) for key, name in PI_COUNTERS.items()}
@@ -1008,8 +1111,12 @@ def uncore_drivers(m):
     """What keeps the SoC uncore busy. There is no sensor that splits it, so these are indicators."""
     out = []
     wk = m.wakeups
-    out.append((f'Wakeups {wk:,.0f}/s', grade(wk, 1000, 2500),
-                'each wakeup pulls the fabric and memory controller out of deep package sleep'))
+    if z(m.cpu_pct) >= 50:
+        out.append((f'CPU busy {m.cpu_pct:.0f}%', ('HIGH', 'red'),
+                    'busy cores keep the fabric and memory controller awake and moving data'))
+    else:
+        out.append((f'Wakeups {wk:,.0f}/s', grade(wk, 1000, 2500),
+                    'each wakeup pulls the fabric and memory controller out of deep package sleep'))
     hz = (m.state.get('refresh') or '').split()
     if hz:
         drr = f', dynamic {hz[1]}-{hz[2]} Hz supported' if len(hz) >= 3 and hz[1] != hz[2] else ''
@@ -1166,25 +1273,73 @@ def view_overview(m, tun, sort):
         lambda r: r.cpu, lambda r: r.events, lambda r: r.gpu, lambda r: r.io,
     ]
     total = m.bat_w if not bad(m.bat_w) else m.pkg
-    rest_detail = ''
-    if 'p:rest' in m.rows:
-        items, _ = estimate_rest(m, tun)
-        top = sorted((i for i in items if i[0] != 'Unaccounted' and i[1] >= 0.02), key=lambda i: -i[1])[:4]
-        rest_detail = ', '.join(n.split(' (')[0].lower() for n, w, _ in top) + ' (estimates: Breakdown tab)'
     rows = sorted(m.rows.values(), key=lambda r: (keys[sort](r), r.cpu), reverse=True)
     for r in rows:
         pw = f'{watts(r.power):>11}'
         pw = heat(r.power / total, pw) if not bad(r.power) and not bad(total) and total > 0 else (pw, '')
         if r.platform:
             v.body.append(L(pw, f' {"":>9} {"":>9} {"":>6} {"":>9}  ', (f'{r.cat:<9}', 'cyan'), f' {r.desc}'))
-            detail = rest_detail if r.key == 'p:rest' else r.detail
-            if detail:  # second line uses the full width, not just the Description column
-                v.body.append(L('  ', (detail, 'dim')))
+            if r.key == 'p:rest':
+                v.body += rest_children(m, tun)
+            elif r.key == 'p:soc':
+                v.body += uncore_children(m)
+            elif r.detail:  # second line uses the full width, not just the Description column
+                v.body.append(L('  ', (r.detail, 'dim')))
         else:
             gpu = f'{r.gpu:.1f}' if r.gpu >= 0.05 else ''
             io = nbytes(r.io) if r.io >= 1 else ''
             v.body.append(L(pw, f' {r.cpu:>9.1f} {r.events:>9.1f} {gpu:>6} {io:>9}  {r.cat:<9} {r.desc}'))
+            if r.desc.startswith('vmmem'):
+                v.body += wsl_children(m, r)
     return v
+
+
+def child(last, power, cpu, *desc):
+    """A sub-row under an Overview row: what that row is made of."""
+    return L(f'{power:>11} {cpu:>9} {"":>9} {"":>6} {"":>9}  {"":<9} ', ('└─ ' if last else '├─ ', 'dim'), *desc)
+
+
+def rest_children(m, tun):
+    items, _ = estimate_rest(m, tun)
+    items = [i for i in items if abs(i[1]) >= 0.005]
+    out = []
+    for n, (name, w, basis) in enumerate(items):
+        last = n == len(items) - 1
+        if name == 'Unaccounted' and w < -0.05:
+            out.append(child(last, f'-{approx(-w)[1:]}', '', (name, 'yel'),
+                             ('  estimates exceed the measurement: the screen model is probably too high', 'dim')))
+        else:
+            out.append(child(last, approx(w), '', name, (f'  {basis}', 'dim')))
+    return out
+
+
+def uncore_children(m):
+    out = [L(f'{"":>11} {"":>9} {"":>9} {"":>6} {"":>9}  {"":<9} ',
+             ('No sensor splits it into parts. What drives it:', 'dim'))]
+    drivers = uncore_drivers(m)
+    for n, (text, (g, style), why) in enumerate(drivers):
+        out.append(child(n == len(drivers) - 1, '', '', f'{text:<46} ', (f'{g:<9}', style)))
+    return out
+
+
+def wsl_children(m, r, shown=5):
+    """vmmemWSL split by the CPU time of the processes inside WSL."""
+    if not (r.cpu >= 20 or (not bad(r.power) and r.power >= 0.03)):
+        return []
+    groups = sorted(m.wsl.groups.items(), key=lambda kv: -kv[1][0])
+    total = sum(g[0] for _, g in groups)
+    if total <= 0:
+        return []
+    top = [(lab, g) for lab, g in groups[:shown] if g[0] >= 0.01 * total]
+    rest = [g for lab, g in groups if (lab, g) not in top]
+    if rest:
+        top.append((f'other ({sum(g[1] for g in rest)} processes)', [sum(g[0] for g in rest), 0]))
+    out = []
+    for n, (lab, (ms, count)) in enumerate(top):
+        share = ms / total
+        power = watts(r.power * share) if not bad(r.power) else ''
+        out.append(child(n == len(top) - 1, power, f'{ms:.1f}', lab + (f' ×{count}' if count > 1 else '')))
+    return out
 
 
 def view_breakdown(m, tun):
@@ -1235,7 +1390,7 @@ def view_breakdown(m, tun):
     v.body.append(L())
     v.body.append(L(('SoC uncore: what keeps it busy', 'b'), '  (no sensor splits uncore power; these are the drivers)'))
     for text, (g, style), why in uncore_drivers(m):
-        v.body.append(L(f'  {text:<44} ', (f'{g:<9}', style), (why, 'dim')))
+        v.body.append(L(f'  {text:<46} ', (f'{g:<9}', style), (why, 'dim')))
     v.body.append(L())
     v.body.append(L(('Biggest levers right now', 'b'), '  (estimates; time gained is at the current draw)'))
     levers = savings(m, tun)
