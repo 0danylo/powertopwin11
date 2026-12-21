@@ -1085,7 +1085,7 @@ def savings(m, tun):
         out.append((WIFI_ACTIVE_W * min(1.0, m.net / 2e6), f'Pause network transfers ({nbytes(m.net)}/s)'))
     if m.wakeups > 2500:
         top = sorted(m.rows.values(), key=lambda r: r.events, reverse=True)[:3]
-        out.append((0.0, 'Wakeups are high; top sources: ' + ', '.join(f'{r.desc} {r.events:.0f}/s' for r in top)))
+        out.append((0.0, 'Wakeups are high; most events come from ' + ', '.join(f'{r.desc} {r.events:.0f}/s' for r in top)))
     hz = (m.state.get('refresh') or '').split()
     if hz and to_int(hz[0]) > 60:
         out.append((0.3, f'Lower the refresh rate from {hz[0]} Hz to 60 Hz (Settings > Display > Advanced display)'))
@@ -1256,16 +1256,30 @@ def view_idle(m):
         deep = sum(r['c3'] for r in idle_c)
         sleep = sum(z(r['c1']) + z(r['c2']) + z(r['c3']) for r in idle_c)
         deep_share = 100 * deep / sleep if sleep > 0 else NAN
-        g = grade(100 - deep_share, 10, 30, ('GOOD', 'FAIR', 'POOR'))
-        v.head.append(L(('Verdict: ', 'b'), (g[0], g[1]),
-                        f' - when idle, cores spend {num(deep_share, ".0f")}% of the time in the deepest sleep state (C3).'))
+        busy = z(m.cpu_pct)
+        # Wakeups are exits from a sleep state, so they only mean something when cores are mostly idle:
+        # a core that is always busy never sleeps and is never woken.
+        if busy >= 90:
+            v.head.append(L(('Verdict: ', 'b'), ('BUSY', 'yel'),
+                            f' - cores are idle only {100 - busy:.1f}% of the time, too little to judge their sleep states.'))
+        else:
+            g = grade(100 - deep_share, 10, 30, ('GOOD', 'FAIR', 'POOR'))
+            v.head.append(L(('Verdict: ', 'b'), (g[0], g[1]),
+                            f' - when idle, cores spend {num(deep_share, ".0f")}% of the time in the deepest sleep state (C3).'))
         mine = m.collector_events()
-        gw = grade(m.wakeups, 1000, 2500)
-        v.head.append(L('Wakeups: ', (f'{m.wakeups:,.0f}/s ', 'b'), (gw[0], gw[1]),
-                        f' (under 1,000/s is very good, over 2,500/s costs battery). powertop itself adds about {mine:.0f}/s.'))
+        if busy >= 50:
+            v.head.append(L('Wakeups: ', (f'{m.wakeups:,.0f}/s ', 'b'),
+                            f'(times a core left a sleep state). Not graded: cores are busy {busy:.0f}% of the time, '
+                            f'so they rarely sleep and rarely need waking.'))
+        else:
+            gw = grade(m.wakeups, 1000, 2500)
+            v.head.append(L('Wakeups: ', (f'{m.wakeups:,.0f}/s ', 'b'), (gw[0], gw[1]),
+                            ' (times a core left a sleep state; under 1,000/s is very good, over 2,500/s costs battery).'))
         top = sorted((r for r in m.rows.values() if COLLECTOR_TAG not in r.desc), key=lambda r: r.events, reverse=True)[:4]
         if top:
-            v.head.append(L('Top wakeup sources: ' + ', '.join(f'{r.desc.split(" [")[0]} {r.events:,.0f}/s' for r in top)))
+            v.head.append(L('Most events (context switches, interrupts; these wake cores only when cores are idle): '
+                            + ', '.join(f'{r.desc.split(" [")[0]} {r.events:,.0f}/s' for r in top)
+                            + f'. powertop itself causes about {mine:.0f}/s.'))
         p_cores = [r for r in cpus if r.get('type') == 'P']
         if p_cores:
             parked = sum(1 for r in p_cores if r.get('parked', 0) > 0)

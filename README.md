@@ -31,7 +31,7 @@ sudo ln -s ~/powertop-win/powertop.py /usr/local/bin/powertop
 | --- | --- |
 | Overview | Battery drain and time left, then every process and platform component with an estimated power cost, CPU time, wakeups, GPU and I/O. Rows add up to the battery discharge rate. |
 | Breakdown | Measured split (CPU cores, GPU, uncore, memory, rest of system), an estimated split of the rest (screen, Wi-Fi, SSD, audio, losses), what keeps the SoC uncore busy, and the biggest savings available right now with minutes gained. |
-| Idle stats | Per-CPU sleep states and wakeups, with a verdict (deep-sleep share, wakeup rate, top wakeup sources, parked P-cores). |
+| Idle stats | Per-CPU sleep states and wakeups, with a verdict (deep-sleep share, wakeup rate, processes with the most events, parked P-cores). |
 | Frequency stats | Per-CPU speed against its base speed, boost detection, throttling, with a verdict. |
 | Device stats | Battery health and draw, temperatures, display, and every device's power state with a note on whether it should be awake. |
 | Tunables | Power plan settings rated Good or Bad for battery. Enter toggles one. Settings owned by Windows' power mode or Lenovo's thermal service are read only. |
